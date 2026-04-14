@@ -1,0 +1,132 @@
+services:
+  db:
+    image: postgres:16.1
+    container_name: skyhold_db
+    ports:
+      - "5433:5432"
+    volumes:
+      - ../volumes/postgres:/var/lib/postgresql/data/
+    environment:
+      - POSTGRES_DB=skyhold
+      - POSTGRES_USER=skyhold_backend
+      - POSTGRES_PASSWORD=12345
+    healthcheck:
+      test: pg_isready -q -d $$POSTGRES_DB -U $$POSTGRES_USER
+      timeout: 5s
+      interval: 5s
+      retries: 10
+
+  db-init:
+    image: postgres:16.1
+    container_name: db-init
+    depends_on:
+      db:
+        condition: service_healthy
+    entrypoint:
+      - bash
+      - -c
+      - |
+        set -e
+        psql postgresql://skyhold_backend:12345@db:5432/skyhold -v ON_ERROR_STOP=1 <<-EOSQL
+        CREATE TYPE visibility_enum AS ENUM ('private', 'public', 'friends', 'shared');
+        CREATE TYPE friend_status_enum AS ENUM ('pending', 'accepted', 'blocked');
+        
+        CREATE TABLE users (
+        id SERIAL PRIMARY KEY,
+        login VARCHAR(20) NOT NULL,
+        first_name VARCHAR(20) NOT NULL,
+        last_name VARCHAR(20) NOT NULL,
+        email VARCHAR(255) NOT NULL UNIQUE,
+        password VARCHAR(255) NOT NULL,
+        admin BOOLEAN NOT NULL DEFAULT FALSE,
+        registration_date TIMESTAMP,
+        hidden_albums_password VARCHAR(255)
+        );
+        
+        CREATE INDEX idx_users_login ON users(login);
+        
+        CREATE TABLE user_avatars (
+        id SERIAL PRIMARY KEY,
+        user_id INT NOT NULL UNIQUE REFERENCES users(id) ON DELETE CASCADE,
+        file_path VARCHAR(255) NOT NULL,
+        original_name VARCHAR(255) NOT NULL,
+        uploaded_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        );
+        
+        CREATE TABLE images_storage (
+        id SERIAL PRIMARY KEY,
+        users_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        file_path VARCHAR(255) NOT NULL,
+        original_name VARCHAR(255) NOT NULL,
+        created_at TIMESTAMP NOT NULL
+        );
+        
+        CREATE INDEX idx_images_user_created
+        ON images_storage(users_id, created_at DESC);
+        
+        CREATE INDEX idx_images_created
+        ON images_storage(created_at DESC);
+        
+        CREATE TABLE albums (
+        id SERIAL PRIMARY KEY,
+        name VARCHAR(45) NOT NULL,
+        users_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        visibility visibility_enum NOT NULL DEFAULT 'private',
+        UNIQUE(users_id, name)
+        );
+        
+        CREATE INDEX idx_albums_user ON albums(users_id);
+        CREATE INDEX idx_albums_visibility ON albums(visibility);
+        
+        CREATE INDEX idx_albums_user_visibility
+        ON albums(users_id, visibility);
+        
+        CREATE TABLE album_images (
+        image_id INT NOT NULL REFERENCES images_storage(id) ON DELETE CASCADE,
+        album_id INT NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+        PRIMARY KEY (image_id, album_id)
+        );
+        
+        CREATE INDEX idx_album_images_album ON album_images(album_id);
+        CREATE INDEX idx_album_images_image ON album_images(image_id);
+        
+        CREATE TABLE friends (
+        user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        friend_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        requester_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        status friend_status_enum DEFAULT 'pending',
+        PRIMARY KEY (user_id, friend_id),
+        CHECK (user_id < friend_id)
+        );
+        
+        CREATE INDEX idx_friends_user_friend_status
+        ON friends(user_id, friend_id, status);
+        
+        CREATE INDEX idx_friends_friend
+        ON friends(friend_id);
+        
+        CREATE TABLE albums_allowed_users (
+        album_id INT NOT NULL REFERENCES albums(id) ON DELETE CASCADE,
+        user_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        PRIMARY KEY (album_id, user_id)
+        );
+        
+        CREATE INDEX idx_albums_allowed_user
+        ON albums_allowed_users(user_id);
+        
+        CREATE TABLE user_favorite_images (
+        users_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        image_id INT NOT NULL REFERENCES images_storage(id) ON DELETE CASCADE,
+        PRIMARY KEY (users_id, image_id)
+        );
+        
+        CREATE INDEX idx_favorite_image ON user_favorite_images(image_id);
+
+        CREATE TABLE user_basket_images (
+        users_id INT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        image_id INT NOT NULL REFERENCES images_storage(id) ON DELETE CASCADE,
+        PRIMARY KEY (users_id, image_id)
+        );
+        
+        CREATE INDEX idx_basket_image ON user_basket_images(image_id);
+        EOSQL
